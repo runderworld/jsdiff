@@ -1,0 +1,113 @@
+name: Publish npm fork
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_version:
+        description: Existing upstream version being patched
+        required: true
+        type: string
+      version:
+        description: New stable version to publish
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: ${{ github.ref == 'refs/heads/master' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Validate requested versions
+        env:
+          BASE_VERSION: ${{ inputs.base_version }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          node <<'NODE'
+          const stable = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+          const parse = (value) => {
+            if (!stable.test(value)) throw new Error(`Invalid stable version: ${value}`);
+            return value.split('.').map(BigInt);
+          };
+          const base = parse(process.env.BASE_VERSION);
+          const release = parse(process.env.RELEASE_VERSION);
+          const comparison = base.findIndex((part, index) => part !== release[index]);
+          if (comparison < 0 || base[comparison] > release[comparison]) {
+            throw new Error('The release version must be greater than the base version.');
+          }
+          NODE
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: copilot/release-${{ inputs.version }}
+          path: release
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - name: Install npm
+        run: npm install --global npm@^11.15.0
+      - name: Check release branch version
+        working-directory: release/.
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          node -e "const p=require('./package.json'); if (p.version !== process.env.RELEASE_VERSION) { throw new Error('package.json version must match the requested release version'); }"
+      - name: Install dependencies and run tests
+        working-directory: release/.
+        env:
+          TEST_SCRIPT: "test"
+        run: |
+          if [ -f package-lock.json ]; then npm ci; else npm install; fi
+          npm run "$TEST_SCRIPT"
+      - name: Set scoped package metadata
+        working-directory: release/.
+        env:
+          NPM_PACKAGE: "@runderworld/jsdiff"
+          GITHUB_REPOSITORY_URL: "https://github.com/runderworld/jsdiff.git"
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+          pkg.name = process.env.NPM_PACKAGE;
+          pkg.repository = { type: 'git', url: process.env.GITHUB_REPOSITORY_URL };
+          pkg.private = false;
+          fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+          NODE
+      - name: Pack package
+        working-directory: release/.
+        run: npm pack --pack-destination "$RUNNER_TEMP"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/*.tgz
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: test
+    if: ${{ github.ref == 'refs/heads/master' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: copilot/release-${{ inputs.version }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Install npm
+        run: npm install --global npm@^11.15.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: npm-package
+          path: dist
+      - name: Publish with npm provenance
+        run: npm publish ./dist/*.tgz --provenance --access public --ignore-scripts

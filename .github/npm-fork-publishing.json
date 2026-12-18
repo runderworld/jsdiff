@@ -1,0 +1,11 @@
+{
+  "upstream": "kpdecker/jsdiff",
+  "fork": "runderworld/jsdiff",
+  "npmPackage": "@runderworld/jsdiff",
+  "defaultBranch": "master",
+  "packageDirectory": ".",
+  "testScript": "test",
+  "majorBranches": {},
+  "workflow": ".github/workflows/publish-npm-fork.yml",
+  "releaseBranchPrefix": "copilot/release-"
+}
