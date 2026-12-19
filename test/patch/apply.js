@@ -674,6 +674,175 @@ describe('patch/apply', function() {
         }
       });
     });
+
+    describe('callback scheduling', function() {
+      function makePatch(count) {
+        let result = '';
+        for (let i = 0; i < count; i++) {
+          result += createPatch('file' + i, 'before\n', 'after\n', 'old header', 'new header');
+        }
+        return result;
+      }
+
+      ['string', 'array'].forEach(function(inputType) {
+        it('should apply thousands of synchronous ' + inputType + ' patches without overflowing', function() {
+          this.timeout(10000);
+          let input = makePatch(5000),
+              loaded = [],
+              written = 0,
+              completed = 0;
+          if (inputType === 'array') {
+            input = parsePatch(input);
+          }
+          applyPatches(input, {
+            loadFile(index, callback) {
+              expect(index.oldFileName).to.equal('file' + loaded.length);
+              expect(index.oldHeader).to.equal('old header');
+              loaded.push(index);
+              callback(undefined, 'before\n');
+            },
+            patched(index, content, callback) {
+              expect(index).to.equal(loaded[written]);
+              expect(index.newHeader).to.equal('new header');
+              expect(content).to.equal('after\n');
+              written++;
+              callback();
+            },
+            complete(err) {
+              expect(err).to.equal(undefined);
+              completed++;
+            }
+          });
+          expect(loaded.length).to.equal(5000);
+          expect(written).to.equal(5000);
+          expect(completed).to.equal(1);
+        });
+      });
+
+      it('should start the next synchronous file after the previous hooks return', function() {
+        let events = [];
+        applyPatches(parsePatch(makePatch(2)), {
+          loadFile(index, callback) {
+            events.push('load ' + index.oldFileName);
+            callback(undefined, 'before\n');
+            events.push('loaded ' + index.oldFileName);
+          },
+          patched(index, content, callback) {
+            events.push('write ' + index.newFileName);
+            callback();
+            events.push('written ' + index.newFileName);
+          },
+          complete() {
+            events.push('complete');
+          }
+        });
+        expect(events).to.deep.equal([
+          'load file0', 'write file0', 'written file0', 'loaded file0',
+          'load file1', 'write file1', 'written file1', 'loaded file1', 'complete'
+        ]);
+      });
+
+      it('should process mixed synchronous and asynchronous callbacks in order', function(done) {
+        let patches = parsePatch(makePatch(12)),
+            events = [],
+            expectedEvents = [];
+        for (let i = 0; i < patches.length; i++) {
+          expectedEvents.push('load file' + i, 'write file' + i);
+        }
+        applyPatches(patches, {
+          loadFile(index, callback) {
+            let i = Number(index.oldFileName.slice(4));
+            events.push('load ' + index.oldFileName);
+            if (i % 4 === 1 || i % 4 === 3) {
+              setTimeout(function() { callback(undefined, 'before\n'); }, 0);
+            } else {
+              callback(undefined, 'before\n');
+            }
+          },
+          patched(index, content, callback) {
+            let i = Number(index.newFileName.slice(4));
+            expect(content).to.equal('after\n');
+            events.push('write ' + index.newFileName);
+            if (i % 4 === 2 || i % 4 === 3) {
+              setTimeout(callback, 0);
+            } else {
+              callback();
+            }
+          },
+          complete(err) {
+            expect(events).to.deep.equal(expectedEvents);
+            done(err);
+          }
+        });
+      });
+
+      ['loadFile', 'patched'].forEach(function(failingHook) {
+        [false, true].forEach(function(async) {
+          it('should stop after a ' + (async ? 'asynchronous ' : 'synchronous ') + failingHook + ' error', function(done) {
+            let error = new Error('stop'),
+                events = [],
+                completed = 0;
+            function respond(callback, err, data) {
+              if (async) {
+                setTimeout(function() { callback(err, data); }, 0);
+              } else {
+                callback(err, data);
+              }
+            }
+            applyPatches(parsePatch(makePatch(3)), {
+              loadFile(index, callback) {
+                events.push('load ' + index.oldFileName);
+                respond(callback, failingHook === 'loadFile' && index.oldFileName === 'file1' ? error : undefined, 'before\n');
+              },
+              patched(index, content, callback) {
+                events.push('write ' + index.newFileName);
+                respond(callback, failingHook === 'patched' && index.newFileName === 'file1' ? error : undefined);
+              },
+              complete(err) {
+                expect(err).to.equal(error);
+                expect(++completed).to.equal(1);
+                expect(events).to.deep.equal(failingHook === 'loadFile'
+                  ? ['load file0', 'write file0', 'load file1']
+                  : ['load file0', 'write file0', 'load file1', 'write file1']);
+                done();
+              }
+            });
+          });
+        });
+      });
+
+      it('should complete empty input synchronously', function() {
+        let completed = 0;
+        applyPatches([], {
+          complete(err) {
+            expect(err).to.equal(undefined);
+            completed++;
+          }
+        });
+        expect(completed).to.equal(1);
+      });
+
+      it('should pass failed patch results to the caller and continue', function() {
+        let results = [],
+            completed = 0;
+        applyPatches(parsePatch(makePatch(2)), {
+          loadFile(index, callback) {
+            callback(undefined, index.oldFileName === 'file0' ? 'different\n' : 'before\n');
+          },
+          patched(index, content, callback) {
+            results.push(content);
+            callback();
+          },
+          complete(err) {
+            expect(err).to.equal(undefined);
+            completed++;
+          }
+        });
+        expect(results).to.deep.equal([false, 'after\n']);
+        expect(completed).to.equal(1);
+      });
+    });
+
     it('should handle patches without Index', function(done) {
       const patch =
             '===================================================================\n'

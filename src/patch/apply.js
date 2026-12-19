@@ -140,25 +140,39 @@ export function applyPatches(uniDiff, options) {
 
   let currentIndex = 0;
   function processIndex() {
-    let index = uniDiff[currentIndex++];
-    if (!index) {
-      return options.complete();
-    }
-
-    options.loadFile(index, function(err, data) {
-      if (err) {
-        return options.complete(err);
+    for (;;) {
+      let index = uniDiff[currentIndex++];
+      if (!index) {
+        return options.complete();
       }
 
-      let updatedContent = applyPatch(data, index, options);
-      options.patched(index, updatedContent, function(err) {
+      // Continue in the loop for synchronous callbacks; otherwise resume from the callback.
+      let synchronous = true,
+          completedSynchronously = false;
+      options.loadFile(index, function(err, data) {
         if (err) {
           return options.complete(err);
         }
 
-        processIndex();
+        let updatedContent = applyPatch(data, index, options);
+        options.patched(index, updatedContent, function(err) {
+          if (err) {
+            return options.complete(err);
+          }
+
+          if (synchronous) {
+            completedSynchronously = true;
+          } else {
+            processIndex();
+          }
+        });
       });
-    });
+
+      if (!completedSynchronously) {
+        synchronous = false;
+        return;
+      }
+    }
   }
   processIndex();
 }
